@@ -58,11 +58,26 @@ as the CRUD/event-log interface in `driver-interface.md`.
    into a single column in SQL, so every row projects to one column and JSON object
    key-order is never relied upon.
 
-5. **Config in `config.yaml` via `config.sh`, secret in env.** `storage.driver`
-   selects the driver (`AGMSG_STORAGE_DRIVER` env overrides). `d1.account_id` /
-   `d1.database_id` live in config; the API token is read from `CLOUDFLARE_API_TOKEN`
-   and never written to config. (ADR 0001 named `~/.agents/agmsg/config.json`; the
-   real config is the pre-existing `db/config.yaml`, reused here.)
+5. **Config in `config.yaml` via `config.sh`; token from env or config.**
+   `storage.driver` selects the driver (`AGMSG_STORAGE_DRIVER` env overrides).
+   `d1.account_id` / `d1.database_id` live in config. The API token resolves as
+   **`CLOUDFLARE_API_TOKEN` env > `d1.api_token` config**. Env is preferred (a
+   secret is safer out of a file), but Claude Code hooks/skills do not reliably
+   inherit a shell-profile export — without the config fallback, d1 silently reads
+   as "unconfigured" inside the agent runtime and messages never cross. (ADR 0001
+   named `~/.agents/agmsg/config.json`; the real config is the pre-existing
+   `db/config.yaml`, reused here.)
+
+8. **Shared team roster, local registrations.** Messages already key on team/agent
+   *names*, but team membership lived only in per-machine `teams/<team>/config.json`
+   (which also holds machine-specific project paths), so teams/members did not cross
+   machines. A `team_members(team, agent)` table in the store carries the shared
+   roster: `join` upserts, `leave` deletes, `team` overlays roster agents not
+   registered locally as `(remote)`. The registration detail (agent type +
+   project path) and `whoami`/identity resolution stay local — they answer a
+   machine-and-project-specific question. The roster is keyed by `(team, agent)`
+   with no per-machine dimension; distinct machines are expected to use distinct
+   agent names (the identity model already assumes this).
 
 6. **`agmsg storage` CLI + structured check.** `show` / `list` / `switch <d>` /
    `check [d]`. `switch d1` runs a readiness + `SELECT 1` connectivity probe and

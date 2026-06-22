@@ -35,4 +35,15 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_unread ON messages(team, to_agent, read_at) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_history ON messages(team, created_at DESC);
+
+-- Shared team roster (team -> agent names). Lives in the message store so the
+-- d1 driver shares it across machines; the per-machine registration detail
+-- (agent type + project path) stays in the local teams/<team>/config.json.
+-- See ADR 0002 and docs/d1.md (cross-machine roster).
+CREATE TABLE IF NOT EXISTS team_members (
+  team TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  PRIMARY KEY (team, agent)
+);
 SQL
