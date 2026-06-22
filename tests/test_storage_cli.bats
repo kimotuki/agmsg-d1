@@ -47,10 +47,13 @@ teardown() {
   echo "$output" | grep -q "sqlite"
 }
 
-@test "storage check d1 reports runtime_error when unconfigured" {
+@test "storage check d1 reports runtime_error and emits a directive when unconfigured" {
   run bash "$SCRIPTS/storage.sh" check d1
   [ "$status" -eq 13 ]
   echo "$output" | grep -q "runtime_error"
+  # check must surface the config-guidance directive, like switch does
+  echo "$output" | grep -q "AGMSG-DIRECTIVE:"
+  echo "$output" | grep -q '"type":"configure"'
 }
 
 @test "storage switch rejects an unknown driver" {

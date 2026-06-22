@@ -87,10 +87,13 @@ case "$ACTION" in
 
   check)
     driver="${1:-$(agmsg_storage_driver)}"
-    status_line="$(storage_check "$driver" || true)"
-    # storage_check prints any directive/diagnostics itself; echo its status.
-    printf '%s\n' "$status_line" | tail -1
-    case "$(printf '%s\n' "$status_line" | tail -1)" in
+    # storage_check emits any AGMSG-DIRECTIVE / config-guidance lines on stdout
+    # followed by the status name as the last line. Surface ALL of it (matching
+    # how `switch` shows directives) so a failing check tells the user how to
+    # fix it, not just that it failed.
+    check_out="$(storage_check "$driver" || true)"
+    printf '%s\n' "$check_out"
+    case "$(printf '%s\n' "$check_out" | tail -1)" in
       ok) exit 0 ;;
       missing_deps) exit 10 ;;
       *) exit 13 ;;
