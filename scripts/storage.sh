@@ -50,8 +50,8 @@ storage_check() {
         echo missing_deps; return 10
       fi
       if ! agmsg_d1_configured; then
-        echo 'AGMSG-DIRECTIVE: {"type":"configure","driver":"d1","reason":"set CLOUDFLARE_API_TOKEN (env) and run: agmsg config set d1.account_id <id>; agmsg config set d1.database_id <id>"}'
-        echo "d1 is not configured (need CLOUDFLARE_API_TOKEN, d1.account_id, d1.database_id)." >&2
+        echo 'AGMSG-DIRECTIVE: {"type":"configure","driver":"d1","reason":"run: agmsg config set d1.account_id <id>; agmsg config set d1.database_id <id>; then provide the token via CLOUDFLARE_API_TOKEN env or: agmsg config set d1.api_token <token>"}'
+        echo "d1 is not configured (need d1.account_id, d1.database_id, and a token via CLOUDFLARE_API_TOKEN env or d1.api_token config)." >&2
         echo runtime_error; return 13
       fi
       # Connectivity probe — a trivial query that must round-trip.

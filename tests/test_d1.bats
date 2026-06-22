@@ -68,6 +68,27 @@ teardown() {
   [ "$status" -eq 0 ]
 }
 
+@test "d1 token falls back to d1.api_token config when env is unset" {
+  export AGMSG_STORAGE_DRIVER=d1
+  unset CLOUDFLARE_API_TOKEN
+  "$SCRIPTS/config.sh" set d1.account_id acct
+  "$SCRIPTS/config.sh" set d1.database_id db
+  "$SCRIPTS/config.sh" set d1.api_token tok-from-config
+  # not ready yet without the token? it IS set in config now → ready
+  run agmsg_storage_ready
+  [ "$status" -eq 0 ]
+  # and agmsg_d1_token resolves to the config value
+  run bash -c "source '$SCRIPTS/lib/storage.sh'; _agmsg_load_d1; unset CLOUDFLARE_API_TOKEN; agmsg_d1_token"
+  [ "$output" = "tok-from-config" ]
+}
+
+@test "d1 token prefers CLOUDFLARE_API_TOKEN env over config" {
+  export AGMSG_STORAGE_DRIVER=d1
+  "$SCRIPTS/config.sh" set d1.api_token tok-from-config
+  run bash -c "source '$SCRIPTS/lib/storage.sh'; _agmsg_load_d1; export CLOUDFLARE_API_TOKEN=tok-from-env; agmsg_d1_token"
+  [ "$output" = "tok-from-env" ]
+}
+
 # --- D1 response normalization ------------------------------------------
 # \u001f is the unit separator (0x1f) the call sites concatenate fields with;
 # D1 returns it JSON-escaped and sqlite3's JSON parser decodes it back to the

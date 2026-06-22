@@ -35,12 +35,25 @@ agmsg_d1_config() {
   "$(agmsg_scripts_dir)/config.sh" get "d1.$key" "" 2>/dev/null || true
 }
 
+# Resolve the API token. Order: CLOUDFLARE_API_TOKEN env > d1.api_token config.
+# The env var is preferred (a secret is safer out of a config file), but agent
+# runtimes (Claude Code hooks/skills) do not reliably inherit a shell-profile
+# export, so a config fallback is what actually makes d1 work unattended. When
+# the token lives in config, treat config.yaml as a secret file (chmod 600).
+agmsg_d1_token() {
+  if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+    printf '%s' "$CLOUDFLARE_API_TOKEN"
+  else
+    agmsg_d1_config api_token
+  fi
+}
+
 # True when account id, database id and token are all present. Used by
 # agmsg_storage_ready and by the connectivity check in `agmsg storage switch`.
 agmsg_d1_configured() {
   [ -n "$(agmsg_d1_config account_id)" ] \
     && [ -n "$(agmsg_d1_config database_id)" ] \
-    && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]
+    && [ -n "$(agmsg_d1_token)" ]
 }
 
 # Build the JSON request body {"sql":"..."} with correct escaping. Pure bash
@@ -68,9 +81,9 @@ agmsg_d1_request() {
   fi
   account="$(agmsg_d1_config account_id)"
   database="$(agmsg_d1_config database_id)"
-  token="${CLOUDFLARE_API_TOKEN:-}"
+  token="$(agmsg_d1_token)"
   if [ -z "$account" ] || [ -z "$database" ] || [ -z "$token" ]; then
-    echo "agmsg d1: missing config (need d1.account_id, d1.database_id, CLOUDFLARE_API_TOKEN)" >&2
+    echo "agmsg d1: missing config (need d1.account_id, d1.database_id, and CLOUDFLARE_API_TOKEN env or d1.api_token config)" >&2
     return 13
   fi
   url="$AGMSG_D1_API_BASE/accounts/$account/d1/database/$database/query"
