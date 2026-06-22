@@ -27,6 +27,7 @@ commands:
   history [agent] [limit]
   team [team]
   config [show|set ...]
+  storage [list|switch <driver>|check]
   mode [turn|off]
   join <team> <agent>
   reset [agent]
@@ -203,6 +204,10 @@ case "$COMMAND" in
     else
       run_script config.sh "$@"
     fi
+    ;;
+
+  storage)
+    run_script storage.sh "$@"
     ;;
 
   mode)

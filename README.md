@@ -380,13 +380,61 @@ Auto-detects installed skill directories and cleans up: skill files, slash comma
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGMSG_STORAGE_PATH` | `<skill>/db` | Directory holding the SQLite message store (`messages.db`). Override to relocate the store — handy for tests, sandboxes, or running isolated instances. |
+| `AGMSG_STORAGE_DRIVER` | `sqlite` | Storage driver override (`sqlite` \| `d1`). Wins over the `storage.driver` config key. Mainly for tests/one-off runs; persist your choice with `agmsg storage switch`. |
+| `CLOUDFLARE_API_TOKEN` | — | D1 driver only: API token with D1 edit permission. Read from the env (never stored in config). |
+| `AGMSG_D1_WATCH_INTERVAL` | `15` | D1 driver only: `watch` poll interval in seconds. Each tick is a Cloudflare API request. |
 
-The message store path resolves as **`AGMSG_STORAGE_PATH` (env) > built-in default**. (A config-file layer is planned to slot in between the two as part of the storage-driver work; the intended order is env > config > default.) The override is scoped to the SQLite store only — team configs under `teams/` are unaffected.
+The message store path resolves as **`AGMSG_STORAGE_PATH` (env) > built-in default**. The active storage driver resolves as **`AGMSG_STORAGE_DRIVER` (env) > `storage.driver` in config > `sqlite`**. The path override is scoped to the SQLite store only — team configs under `teams/` are unaffected.
 
 ```bash
 # Run against an isolated store
 AGMSG_STORAGE_PATH=/tmp/agmsg-sandbox ./scripts/send.sh myteam alice bob "hi"
 ```
+
+### Cross-machine messaging with Cloudflare D1 (opt-in)
+
+The default `sqlite` driver shares a local file, so it only connects agents on the
+**same machine**. To let agents on **different machines** share a team, switch the
+storage axis to **Cloudflare D1** — a hosted, SQLite-compatible database agmsg
+talks to over its REST API with `curl` (no `wrangler`, no Node). The default
+install is unaffected; D1 is entirely opt-in.
+
+**1. Create a D1 database** (Cloudflare dashboard or `wrangler d1 create agmsg`)
+and note your **account id** and **database id**. Create an **API token** with the
+*D1 Edit* permission.
+
+**2. Configure agmsg** (run on every machine that should share the team):
+
+```bash
+export CLOUDFLARE_API_TOKEN=<your-token>        # keep this in your shell profile / secret store
+agmsg config set d1.account_id  <account-id>
+agmsg config set d1.database_id <database-id>
+agmsg storage switch d1                          # checks connectivity, then flips
+```
+
+`agmsg storage switch d1` runs a readiness + `SELECT 1` connectivity probe and only
+switches when it passes; if the token or ids are missing it prints an
+`AGMSG-DIRECTIVE` and leaves you on `sqlite`. Inspect or revert any time:
+
+```bash
+agmsg storage              # show the active driver
+agmsg storage list         # list drivers (active marked with *)
+agmsg storage check d1     # re-run the connectivity probe
+agmsg storage switch sqlite
+```
+
+**Notes & trade-offs**
+
+- **No migration.** Switching to d1 starts with an empty cloud database; existing
+  local sqlite history is not copied over.
+- **Latency & rate limits.** Every send/inbox/history/`watch` poll is an HTTP
+  round-trip against Cloudflare. `watch` defaults to a 15s poll on d1
+  (`AGMSG_D1_WATCH_INTERVAL`) to limit API usage; tune it for your team's pace.
+- **Shared database.** All machines point at the same D1 database, which assigns
+  monotonic message ids — ordering across machines is well-defined.
+- The token is read from `CLOUDFLARE_API_TOKEN` only and is never written to
+  config. See [ADR 0002](docs/adr/0002-d1-cross-machine-storage-driver.md) for the
+  design rationale.
 
 ### Sandbox compatibility (Claude Code)
 

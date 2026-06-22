@@ -14,7 +14,7 @@ agmsg is built around three orthogonal axes, each of which has exactly one **dri
 
 | Axis | What it abstracts | Bundled drivers |
 |---|---|---|
-| **storage** | Where messages and team state live, and how they are queried | `sqlite` (default), `jsonl-duckdb` |
+| **storage** | Where messages and team state live, and how they are queried | `sqlite` (default), `d1` (opt-in, cross-machine), `jsonl-duckdb` (planned) |
 | **agent** | Per-runtime differences (hook formats, settings file locations, monitor tool availability) | `claude-code`, `codex`, `gemini`, `antigravity`, `copilot` |
 | **delivery** | How a recipient is notified that a message arrived | `monitor`, `turn`, `both`, `off` |
 
@@ -59,6 +59,16 @@ Storage drivers expose CRUD-like operations to the rest of agmsg (insert a messa
 The sqlite driver retains a backward-compatible read path for the legacy `messages` table with an inline `read` column, so existing installs continue to work without migration. New writes go to the event log; reads union both sources.
 
 Message identifiers are **UUIDv7** strings. The interface treats them as opaque so existing sqlite databases with integer autoincrement IDs remain readable.
+
+> **Implementation note (current state).** The CRUD/event-log/UUIDv7 design above
+> is the intended shape for a future *non-SQL* driver (e.g. `jsonl-duckdb`); the
+> ADR 0001 framework that would host it is **not yet built**. The shipping drivers
+> take a leaner path: `agmsg_sqlite` dispatches the *same SQL* to either a local
+> `sqlite3` (`sqlite`) or the Cloudflare D1 REST API (`d1`), keeping the legacy
+> `messages` table and integer IDs. This works because both backends are
+> SQLite-compatible. See [ADR 0002](docs/adr/0002-d1-cross-machine-storage-driver.md).
+> The `d1` driver lives at `scripts/lib/d1.sh` (not `scripts/drivers/storage/`,
+> which the unbuilt loader would use).
 
 ## Vocabulary
 
