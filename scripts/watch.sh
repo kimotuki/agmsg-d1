@@ -65,12 +65,21 @@ DB="$(agmsg_db_path)"
 RUN_DIR="$SKILL_DIR/run"
 PIDFILE="$RUN_DIR/watch.$SESSION_ID.pid"
 
-# Resolve poll interval. Env var wins over config, default 5s.
+# Resolve poll interval. Env var wins over config.
+#
+# The default depends on the storage driver. sqlite polls a local file (cheap),
+# so 5s. The d1 driver polls over HTTP — each tick is a Cloudflare API request,
+# which costs latency and counts against rate limits — so its default is larger
+# (overridable via AGMSG_D1_WATCH_INTERVAL). An explicit AGMSG_WATCH_INTERVAL or
+# the delivery.monitor.poll_interval config key still wins for either driver.
+DRIVER="$(agmsg_storage_driver)"
+DEFAULT_INTERVAL=5
+[ "$DRIVER" = "d1" ] && DEFAULT_INTERVAL="${AGMSG_D1_WATCH_INTERVAL:-15}"
 INTERVAL="${AGMSG_WATCH_INTERVAL:-}"
 if [ -z "$INTERVAL" ]; then
-  INTERVAL="$("$SCRIPT_DIR/config.sh" get delivery.monitor.poll_interval 5 2>/dev/null || echo 5)"
+  INTERVAL="$("$SCRIPT_DIR/config.sh" get delivery.monitor.poll_interval "$DEFAULT_INTERVAL" 2>/dev/null || echo "$DEFAULT_INTERVAL")"
 fi
-case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=5 ;; esac
+case "$INTERVAL" in ''|*[!0-9]*) INTERVAL="$DEFAULT_INTERVAL" ;; esac
 
 mkdir -p "$RUN_DIR" 2>/dev/null || true
 
@@ -238,7 +247,7 @@ if [ -f "$WATERMARK_FILE" ]; then
 fi
 if [ -z "$LAST" ]; then
   LAST=0
-  if [ -f "$DB" ]; then
+  if agmsg_storage_ready; then
     LAST="$(agmsg_sqlite "$DB" "SELECT COALESCE(MAX(id), 0) FROM messages WHERE $WHERE_PAIRS;" 2>/dev/null || echo 0)"
   fi
   case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
@@ -264,10 +273,16 @@ if [ -n "$ACTIVE_NAME" ]; then
 fi
 
 while true; do
-  if [ -f "$DB" ]; then
-    ROWS="$(agmsg_sqlite -separator $'\x1f' "$DB" "
-      SELECT id, created_at, team, from_agent, to_agent,
-             replace(replace(body, char(13), ''), char(10), '\\n')
+  if agmsg_storage_ready; then
+    # Concatenate the fields into ONE column with the unit separator (char 31)
+    # rather than relying on sqlite3's -separator flag. Both produce identical
+    # output for the local sqlite driver, but a single projected column also
+    # lets the d1 driver normalize the HTTP/JSON response without guessing
+    # column order. The IFS=$'\x1f' reader below is unchanged.
+    ROWS="$(agmsg_sqlite "$DB" "
+      SELECT id || char(31) || created_at || char(31) || team || char(31)
+             || from_agent || char(31) || to_agent || char(31)
+             || replace(replace(body, char(13), ''), char(10), '\\n')
       FROM messages
       WHERE id > $LAST AND ($WHERE_PAIRS)
       ORDER BY id;

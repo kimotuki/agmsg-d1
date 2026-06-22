@@ -105,7 +105,7 @@ touch "$MARKER"
 
 # Check for unread messages and mark as read
 DB="$(agmsg_db_path)"
-if [ ! -f "$DB" ]; then exit 0; fi
+if ! agmsg_storage_ready; then exit 0; fi
 
 OUTPUT=""
 IFS=',' read -ra TEAM_LIST <<< "$TEAMS"
