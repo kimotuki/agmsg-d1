@@ -399,6 +399,9 @@ storage axis to **Cloudflare D1** — a hosted, SQLite-compatible database agmsg
 talks to over its REST API with `curl` (no `wrangler`, no Node). The default
 install is unaffected; D1 is entirely opt-in.
 
+> 📖 **Full guide:** [`docs/d1.md`](docs/d1.md) — how it works, CLI reference,
+> trade-offs, troubleshooting, and integration testing. The quick start is below.
+
 **1. Create a D1 database** (Cloudflare dashboard or `wrangler d1 create agmsg`)
 and note your **account id** and **database id**. Create an **API token** with the
 *D1 Edit* permission.
