@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib/storage.sh"
 DB="$(agmsg_db_path)"
 
-[ -f "$DB" ] || bash "$SCRIPT_DIR/init-db.sh" >/dev/null
+agmsg_storage_ready || bash "$SCRIPT_DIR/init-db.sh" >/dev/null
 
 INSERT="INSERT INTO messages (team, from_agent, to_agent, body) VALUES ('$TEAM', '$FROM', '$TO', '$(echo "$BODY" | sed "s/'/''/g")');"
 

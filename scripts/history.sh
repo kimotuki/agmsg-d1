@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib/storage.sh"
 DB="$(agmsg_db_path)"
 
-if [ ! -f "$DB" ]; then
+if ! agmsg_storage_ready; then
   echo "No messages (DB not initialized)"
   exit 0
 fi

@@ -43,6 +43,66 @@ agmsg_db_path() {
   printf '%s/messages.db\n' "$(agmsg_storage_dir)"
 }
 
+# Echo the scripts directory (the one holding dispatch.sh, config.sh, …). The
+# storage *driver* selection and the d1 connection details live in config.yaml,
+# read via config.sh — which resolves relative to the scripts dir, NOT the
+# message-store dir, so an overridden AGMSG_STORAGE_PATH still reads the right
+# config. Resolution mirrors agmsg_storage_dir's BASH_SOURCE / SKILL_DIR order.
+agmsg_scripts_dir() {
+  local lib_dir
+  if [ -n "${BASH_SOURCE[0]:-}" ]; then
+    lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    printf '%s\n' "$(cd "$lib_dir/.." && pwd)"
+  elif [ -n "${SKILL_DIR:-}" ]; then
+    printf '%s\n' "$SKILL_DIR/scripts"
+  else
+    echo "Error: cannot resolve scripts dir (BASH_SOURCE and SKILL_DIR both empty)" >&2
+    return 1
+  fi
+}
+
+# Echo the active storage driver: "sqlite" (default) or "d1". Resolution order
+# is env override > config.yaml (storage.driver) > built-in default. Cached for
+# the lifetime of the process (the escape-flag probe below uses the same
+# probe-once pattern) so agmsg_sqlite stays a cheap call.
+_AGMSG_STORAGE_DRIVER=
+agmsg_storage_driver() {
+  if [ -z "$_AGMSG_STORAGE_DRIVER" ]; then
+    if [ -n "${AGMSG_STORAGE_DRIVER:-}" ]; then
+      _AGMSG_STORAGE_DRIVER="$AGMSG_STORAGE_DRIVER"
+    else
+      _AGMSG_STORAGE_DRIVER="$("$(agmsg_scripts_dir)/config.sh" get storage.driver sqlite 2>/dev/null || echo sqlite)"
+    fi
+    [ -n "$_AGMSG_STORAGE_DRIVER" ] || _AGMSG_STORAGE_DRIVER=sqlite
+  fi
+  printf '%s' "$_AGMSG_STORAGE_DRIVER"
+}
+
+# Source the d1 driver lib once, on demand. Kept out of the hot path so the
+# default sqlite install never pays for it.
+_AGMSG_D1_SOURCED=
+_agmsg_load_d1() {
+  if [ -z "$_AGMSG_D1_SOURCED" ]; then
+    # shellcheck disable=SC1091
+    source "$(agmsg_scripts_dir)/lib/d1.sh"
+    _AGMSG_D1_SOURCED=1
+  fi
+}
+
+# True when the active store is usable. For sqlite this is "the db file exists";
+# for d1 it is "the connection is configured" (the schema is created by
+# init-db.sh, the same way an empty sqlite file is). Call sites use this in
+# place of a bare `[ -f "$DB" ]` so the "DB not initialized" guard is correct
+# regardless of driver.
+agmsg_storage_ready() {
+  if [ "$(agmsg_storage_driver)" = "d1" ]; then
+    _agmsg_load_d1
+    agmsg_d1_configured
+  else
+    [ -f "$(agmsg_db_path)" ]
+  fi
+}
+
 # Run sqlite3 against the message store with a busy_timeout, so a writer that
 # finds the DB locked WAITS for it instead of failing immediately with
 # SQLITE_BUSY. WAL (set at init) lets readers and a single writer coexist, but
@@ -76,7 +136,42 @@ _agmsg_escape_flag() {
   printf '%s' "$_AGMSG_ESCAPE_FLAG"
 }
 
+# Pull the SQL text out of an agmsg_sqlite-style argument list for the d1 path.
+# Call sites invoke agmsg_sqlite in three shapes:
+#   agmsg_sqlite "$DB" "$SQL"                 — db path + SQL
+#   agmsg_sqlite "$DB" <<'SQL' … SQL          — db path + SQL on stdin
+#   agmsg_sqlite -separator $'\x1f' "$DB" …   — leading sqlite3 flag(s)
+# The db path and any sqlite3 CLI flags are meaningless to D1, so skip them and
+# return just the SQL (reading stdin when no SQL argument was passed).
+_agmsg_extract_sql() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      # value-taking sqlite3 flags used (or plausibly used) by call sites
+      -separator|-cmd|-init|-nullvalue|-newline|-escape) shift 2 || shift; continue ;;
+      -*) shift; continue ;;            # any other boolean flag
+      *) break ;;                        # first non-flag is the db path
+    esac
+  done
+  if [ $# -ge 2 ]; then
+    shift                                # drop the db path
+    printf '%s' "$*"
+  else
+    cat                                  # db path only → SQL arrives on stdin
+  fi
+}
+
 agmsg_sqlite() {
+  if [ "$(agmsg_storage_driver)" = "d1" ]; then
+    _agmsg_load_d1
+    local sql
+    sql="$(_agmsg_extract_sql "$@")"
+    # PRAGMA / journal-mode tuning is a no-op on a managed D1 database.
+    case "$sql" in
+      [Pp][Rr][Aa][Gg][Mm][Aa]*) return 0 ;;
+    esac
+    agmsg_d1_query "$sql"
+    return $?
+  fi
   # shellcheck disable=SC2046  # intentional split: "-escape off" → two args, or none
   sqlite3 $(_agmsg_escape_flag) -cmd ".timeout ${AGMSG_BUSY_TIMEOUT:-5000}" "$@"
 }
