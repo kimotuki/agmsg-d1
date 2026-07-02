@@ -22,6 +22,10 @@ if ! agmsg_storage_ready; then
   exit 0
 fi
 
+# Kafka driver: catch the local projection up with the topics first, so the
+# SELECT below sees messages produced from other machines. No-op otherwise.
+agmsg_storage_sync
+
 # Get unread messages — escape newlines/tabs in body to keep one record per line
 UNREAD=$(agmsg_sqlite "$DB" "
   SELECT from_agent || char(31) || replace(replace(body, char(10), '\n'), char(9), '\t') || char(31) || created_at
@@ -44,5 +48,7 @@ while IFS=$'\x1f' read -r from body ts; do
 done <<< "$UNREAD"
 echo ""
 
-# Mark as read (non-fatal — may fail in sandboxed environments)
-agmsg_sqlite "$DB" "UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE team='$TEAM' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true
+# Mark as read (non-fatal — may fail in sandboxed environments). Kafka driver:
+# re-produces each message's state with read_at set, so the read mark reaches
+# every machine's projection.
+agmsg_storage_mark_read "$TEAM" "$AGENT" 2>/dev/null || true

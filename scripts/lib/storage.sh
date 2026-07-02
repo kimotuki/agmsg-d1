@@ -38,9 +38,18 @@ agmsg_storage_dir() {
   printf '%s\n' "$skill_dir/db"
 }
 
-# Echo the full path to messages.db.
+# Echo the full path to the local store. For sqlite this is the message store
+# itself; for kafka it is the local read PROJECTION (a disposable cache of the
+# topics — deleting it is safe, the next sync rebuilds it from offset 0). The
+# kafka projection is a separate file because its schema differs (TEXT UUIDv7
+# ids), so switching drivers never mixes the two stores. d1 call sites still
+# receive a path but never open it (agmsg_sqlite routes their SQL over HTTP).
 agmsg_db_path() {
-  printf '%s/messages.db\n' "$(agmsg_storage_dir)"
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    printf '%s/kafka-projection.db\n' "$(agmsg_storage_dir)"
+  else
+    printf '%s/messages.db\n' "$(agmsg_storage_dir)"
+  fi
 }
 
 # Echo the scripts directory (the one holding dispatch.sh, config.sh, …). The
@@ -89,17 +98,100 @@ _agmsg_load_d1() {
   fi
 }
 
+# Source the kafka driver lib once, on demand (same lazy pattern as d1).
+_AGMSG_KAFKA_SOURCED=
+_agmsg_load_kafka() {
+  if [ -z "$_AGMSG_KAFKA_SOURCED" ]; then
+    # shellcheck disable=SC1091
+    source "$(agmsg_scripts_dir)/lib/kafka.sh"
+    _AGMSG_KAFKA_SOURCED=1
+  fi
+}
+
 # True when the active store is usable. For sqlite this is "the db file exists";
 # for d1 it is "the connection is configured" (the schema is created by
 # init-db.sh, the same way an empty sqlite file is). Call sites use this in
 # place of a bare `[ -f "$DB" ]` so the "DB not initialized" guard is correct
 # regardless of driver.
 agmsg_storage_ready() {
-  if [ "$(agmsg_storage_driver)" = "d1" ]; then
-    _agmsg_load_d1
-    agmsg_d1_configured
+  case "$(agmsg_storage_driver)" in
+    d1)
+      _agmsg_load_d1
+      agmsg_d1_configured
+      ;;
+    kafka)
+      _agmsg_load_kafka
+      agmsg_kafka_configured
+      ;;
+    *)
+      [ -f "$(agmsg_db_path)" ]
+      ;;
+  esac
+}
+
+# --- CRUD-shaped dispatch (ADR-0003) -----------------------------------------
+# The kafka driver cannot ride the SQL seam below (Kafka is not a SQL store),
+# so the operations that MUTATE shared state dispatch here instead. Read paths
+# keep their SQL — they call agmsg_storage_sync first, which catches the local
+# projection up with the topics, then query it like any local sqlite file.
+# For sqlite/d1 these helpers run the exact SQL their call sites ran before.
+
+# Catch the read store up with the shared source of truth. No-op for sqlite
+# and d1 (their agmsg_sqlite reads ARE the source of truth). Best-effort: an
+# unreachable broker degrades reads to the (stale) local projection.
+agmsg_storage_sync() {
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    _agmsg_load_kafka
+    agmsg_kafka_sync "$@" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# Insert one message. Mirrors send.sh's historical INSERT for sqlite/d1
+# (body escaped, team/agent names taken as-is like every other call site).
+agmsg_storage_insert_message() {
+  local team="$1" from="$2" to="$3" body="$4"
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    _agmsg_load_kafka
+    agmsg_kafka_insert_message "$team" "$from" "$to" "$body"
   else
-    [ -f "$(agmsg_db_path)" ]
+    agmsg_sqlite "$(agmsg_db_path)" "INSERT INTO messages (team, from_agent, to_agent, body) VALUES ('$team', '$from', '$to', '$(printf '%s' "$body" | sed "s/'/''/g")');"
+  fi
+}
+
+# Mark all currently-unread messages for (team, agent) read.
+agmsg_storage_mark_read() {
+  local team="$1" agent="$2"
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    _agmsg_load_kafka
+    agmsg_kafka_mark_read "$team" "$agent"
+  else
+    agmsg_sqlite "$(agmsg_db_path)" "UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE team='$team' AND to_agent='$agent' AND read_at IS NULL;"
+  fi
+}
+
+# Shared roster (team_members) add/remove.
+agmsg_storage_roster_add() {
+  local team_sql agent_sql
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    _agmsg_load_kafka
+    agmsg_kafka_roster_add "$1" "$2"
+  else
+    team_sql="$(printf '%s' "$1" | sed "s/'/''/g")"
+    agent_sql="$(printf '%s' "$2" | sed "s/'/''/g")"
+    agmsg_sqlite "$(agmsg_db_path)" "INSERT OR IGNORE INTO team_members (team, agent) VALUES ('$team_sql', '$agent_sql');"
+  fi
+}
+
+agmsg_storage_roster_remove() {
+  local team_sql agent_sql
+  if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+    _agmsg_load_kafka
+    agmsg_kafka_roster_remove "$1" "$2"
+  else
+    team_sql="$(printf '%s' "$1" | sed "s/'/''/g")"
+    agent_sql="$(printf '%s' "$2" | sed "s/'/''/g")"
+    agmsg_sqlite "$(agmsg_db_path)" "DELETE FROM team_members WHERE team='$team_sql' AND agent='$agent_sql';"
   fi
 }
 

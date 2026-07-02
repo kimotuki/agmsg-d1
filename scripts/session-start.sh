@@ -41,6 +41,16 @@ source "$SCRIPT_DIR/lib/hash.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/storage.sh"
 
+# Kafka driver: opportunistic retention pass (ADR-0003 decision 2) — tombstone
+# messages older than kafka.retention_days, at most once per 24h, in the
+# background so session start never waits on the broker. Best-effort.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  _agmsg_load_kafka
+  if agmsg_kafka_configured; then
+    (agmsg_kafka_maybe_compact >/dev/null 2>&1 &)
+  fi
+fi
+
 # Identity sanity check — no point launching a watcher with an empty pair set.
 PAIRS=$("$SCRIPT_DIR/identities.sh" "$PROJECT" "$TYPE" 2>/dev/null || true)
 [ -n "$PAIRS" ] || exit 0

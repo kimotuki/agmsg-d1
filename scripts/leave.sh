@@ -54,10 +54,8 @@ fi
 
 # Drop the agent from the shared roster (team_members) too. leave removes the
 # whole agent entry locally, so the shared name should go with it. Best-effort:
-# the table may not exist on legacy stores. Note: if the SAME agent name was
-# joined from another machine, this also clears it there — distinct machines are
-# expected to use distinct agent names (that is the identity model). See docs/d1.md.
-DB="$(agmsg_db_path)"
-TEAM_SQL=$(printf '%s' "$TEAM" | sed "s/'/''/g")
-AGENT_SQL=$(printf '%s' "$AGENT_ID" | sed "s/'/''/g")
-agmsg_sqlite "$DB" "DELETE FROM team_members WHERE team='$TEAM_SQL' AND agent='$AGENT_SQL';" 2>/dev/null || true
+# the table may not exist on legacy stores. With kafka this produces a roster
+# tombstone. Note: if the SAME agent name was joined from another machine, this
+# also clears it there — distinct machines are expected to use distinct agent
+# names (that is the identity model). See docs/d1.md.
+agmsg_storage_roster_remove "$TEAM" "$AGENT_ID" 2>/dev/null || true

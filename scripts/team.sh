@@ -17,10 +17,11 @@ agmsg_validate_team_name "$TEAM" || exit 1
 
 CONFIG="$SCRIPT_DIR/../teams/$TEAM/config.json"
 
-# Shared roster (team_members): with the d1 driver this lists agents joined from
-# every machine; with sqlite it mirrors the local joins. Agents that appear here
-# but are NOT registered on THIS machine are shown as "(remote)". Best-effort —
-# the table may be absent on a legacy store.
+# Shared roster (team_members): with the d1/kafka drivers this lists agents
+# joined from every machine; with sqlite it mirrors the local joins. Agents that
+# appear here but are NOT registered on THIS machine are shown as "(remote)".
+# Best-effort — the table may be absent on a legacy store.
+agmsg_storage_sync roster
 TEAM_SQL=$(printf '%s' "$TEAM" | sed "s/'/''/g")
 ROSTER=$(agmsg_sqlite "$(agmsg_db_path)" \
   "SELECT agent FROM team_members WHERE team='$TEAM_SQL' ORDER BY agent;" 2>/dev/null || true)

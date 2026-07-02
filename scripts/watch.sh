@@ -75,6 +75,18 @@ PIDFILE="$RUN_DIR/watch.$SESSION_ID.pid"
 DRIVER="$(agmsg_storage_driver)"
 DEFAULT_INTERVAL=5
 [ "$DRIVER" = "d1" ] && DEFAULT_INTERVAL="${AGMSG_D1_WATCH_INTERVAL:-15}"
+# kafka polls the LOCAL projection (cheap) but each tick first runs a catch-up
+# consume against the broker, so its default sits between sqlite's and d1's.
+[ "$DRIVER" = "kafka" ] && DEFAULT_INTERVAL="${AGMSG_KAFKA_WATCH_INTERVAL:-10}"
+
+# Watermark column. sqlite/d1 use the server-assigned monotonic integer id.
+# kafka message ids are UUIDv7 strings (not integer-comparable), so the
+# watermark is the projection's local rowid instead — monotonic per machine,
+# and stable across read-mark updates because the sync applies them as UPSERTs
+# (never INSERT OR REPLACE, which would re-mint the rowid and re-stream the
+# message as if it were new).
+IDCOL="id"
+[ "$DRIVER" = "kafka" ] && IDCOL="rowid"
 INTERVAL="${AGMSG_WATCH_INTERVAL:-}"
 if [ -z "$INTERVAL" ]; then
   INTERVAL="$("$SCRIPT_DIR/config.sh" get delivery.monitor.poll_interval "$DEFAULT_INTERVAL" 2>/dev/null || echo "$DEFAULT_INTERVAL")"
@@ -248,7 +260,10 @@ fi
 if [ -z "$LAST" ]; then
   LAST=0
   if agmsg_storage_ready; then
-    LAST="$(agmsg_sqlite "$DB" "SELECT COALESCE(MAX(id), 0) FROM messages WHERE $WHERE_PAIRS;" 2>/dev/null || echo 0)"
+    # kafka: catch the projection up BEFORE taking the initial mark, otherwise
+    # a stale projection yields a low MAX and the first tick replays history.
+    agmsg_storage_sync messages
+    LAST="$(agmsg_sqlite "$DB" "SELECT COALESCE(MAX($IDCOL), 0) FROM messages WHERE $WHERE_PAIRS;" 2>/dev/null || echo 0)"
   fi
   case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
   persist_watermark
@@ -274,18 +289,20 @@ fi
 
 while true; do
   if agmsg_storage_ready; then
+    # kafka: catch-up consume so this tick sees records produced elsewhere.
+    agmsg_storage_sync messages
     # Concatenate the fields into ONE column with the unit separator (char 31)
     # rather than relying on sqlite3's -separator flag. Both produce identical
     # output for the local sqlite driver, but a single projected column also
     # lets the d1 driver normalize the HTTP/JSON response without guessing
     # column order. The IFS=$'\x1f' reader below is unchanged.
     ROWS="$(agmsg_sqlite "$DB" "
-      SELECT id || char(31) || created_at || char(31) || team || char(31)
+      SELECT $IDCOL || char(31) || created_at || char(31) || team || char(31)
              || from_agent || char(31) || to_agent || char(31)
              || replace(replace(body, char(13), ''), char(10), '\\n')
       FROM messages
-      WHERE id > $LAST AND ($WHERE_PAIRS)
-      ORDER BY id;
+      WHERE $IDCOL > $LAST AND ($WHERE_PAIRS)
+      ORDER BY $IDCOL;
     " 2>/dev/null || true)"
 
     if [ -n "$ROWS" ]; then

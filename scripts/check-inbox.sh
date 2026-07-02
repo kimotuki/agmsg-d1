@@ -107,6 +107,9 @@ touch "$MARKER"
 DB="$(agmsg_db_path)"
 if ! agmsg_storage_ready; then exit 0; fi
 
+# Kafka driver: one catch-up sync for all teams' reads below. No-op otherwise.
+agmsg_storage_sync
+
 OUTPUT=""
 IFS=',' read -ra TEAM_LIST <<< "$TEAMS"
 for team in "${TEAM_LIST[@]}"; do
@@ -139,7 +142,7 @@ for team in "${TEAM_LIST[@]}"; do
     done <<< "$RESULT"
     OUTPUT+=$'\n'
     # Mark as read
-    agmsg_sqlite "$DB" "UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE team='$team' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true
+    agmsg_storage_mark_read "$team" "$AGENT" 2>/dev/null || true
   fi
 done
 

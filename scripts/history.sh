@@ -17,6 +17,9 @@ if ! agmsg_storage_ready; then
   exit 0
 fi
 
+# Kafka driver: catch the local projection up before querying. No-op otherwise.
+agmsg_storage_sync
+
 if [ -n "$AGENT" ]; then
   WHERE="WHERE team='$TEAM' AND (from_agent='$AGENT' OR to_agent='$AGENT')"
 else

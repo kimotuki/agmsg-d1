@@ -129,18 +129,14 @@ UPDATED=$(agmsg_sqlite_mem \
 echo "$UPDATED" > "$TEAM_CONFIG"
 
 # Record the agent in the shared roster (team_members). With the d1 driver this
-# is the cross-machine source of truth for "who is in the team"; with sqlite it
-# is a local mirror. The per-machine registration detail above stays local. The
-# store/table may not exist yet on a fresh install, so retry once after
-# init-db (mirrors send.sh's first-write race handling).
-DB="$(agmsg_db_path)"
-TEAM_SQL=$(printf '%s' "$TEAM" | sed "s/'/''/g")
-roster_add() {
-  agmsg_sqlite "$DB" "INSERT OR IGNORE INTO team_members (team, agent) VALUES ('$TEAM_SQL', '$AGENT_ID_SQL');"
-}
-if ! roster_add 2>/dev/null; then
+# is the cross-machine source of truth for "who is in the team"; with kafka it
+# is a record on the compacted roster topic; with sqlite it is a local mirror.
+# The per-machine registration detail above stays local. The store/table may
+# not exist yet on a fresh install, so retry once after init-db (mirrors
+# send.sh's first-write race handling).
+if ! agmsg_storage_roster_add "$TEAM" "$AGENT_ID" 2>/dev/null; then
   bash "$SCRIPT_DIR/init-db.sh" >/dev/null 2>&1 || true
-  roster_add 2>/dev/null || true
+  agmsg_storage_roster_add "$TEAM" "$AGENT_ID" 2>/dev/null || true
 fi
 
 echo "Joined team $TEAM as $AGENT_ID"

@@ -72,6 +72,9 @@ WHERE_PAIRS="$(agmsg_subscription_where "$PAIRS")"
 deadline=$(( $(date +%s) + TIMEOUT ))
 
 while true; do
+  # kafka: catch the projection up so the oracle sees remote sends. Also
+  # creates the projection file on first use. No-op for sqlite/d1.
+  agmsg_storage_sync messages
   if [ -f "$DB" ]; then
     row="$(agmsg_sqlite -separator $'\t' "$DB" "
       SELECT COUNT(*), COALESCE(MAX(id), 0)
