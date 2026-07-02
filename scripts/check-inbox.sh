@@ -138,7 +138,17 @@ for team in "${TEAM_LIST[@]}"; do
       OUTPUT+="  [$ts] $from: $body"$'\n'
     done <<< "$RESULT"
     OUTPUT+=$'\n'
-    # Mark as read
+    # Mark as read. Kafka driver publishes a read event for the ids first (see
+    # inbox.sh / ADR 0003 decision 2), then applies locally below.
+    if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+      _agmsg_load_kafka
+      _ids=()
+      while IFS= read -r _id; do [ -n "$_id" ] && _ids+=("$_id"); done < <(
+        agmsg_sqlite "$DB" "SELECT id FROM messages WHERE team='$team' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true)
+      if [ ${#_ids[@]} -gt 0 ]; then
+        agmsg_kafka_emit_read "$team" "$AGENT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_ids[@]}" 2>/dev/null || true
+      fi
+    fi
     agmsg_sqlite "$DB" "UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE team='$team' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true
   fi
 done

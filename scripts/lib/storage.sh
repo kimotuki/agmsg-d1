@@ -89,18 +89,40 @@ _agmsg_load_d1() {
   fi
 }
 
+# Source the kafka driver lib once, on demand. Same lazy-load rationale as d1.
+_AGMSG_KAFKA_SOURCED=
+_agmsg_load_kafka() {
+  if [ -z "$_AGMSG_KAFKA_SOURCED" ]; then
+    # shellcheck disable=SC1091
+    source "$(agmsg_scripts_dir)/lib/kafka.sh"
+    _AGMSG_KAFKA_SOURCED=1
+  fi
+}
+
 # True when the active store is usable. For sqlite this is "the db file exists";
 # for d1 it is "the connection is configured" (the schema is created by
 # init-db.sh, the same way an empty sqlite file is). Call sites use this in
 # place of a bare `[ -f "$DB" ]` so the "DB not initialized" guard is correct
 # regardless of driver.
 agmsg_storage_ready() {
-  if [ "$(agmsg_storage_driver)" = "d1" ]; then
-    _agmsg_load_d1
-    agmsg_d1_configured
-  else
-    [ -f "$(agmsg_db_path)" ]
-  fi
+  case "$(agmsg_storage_driver)" in
+    d1)
+      _agmsg_load_d1
+      agmsg_d1_configured
+      ;;
+    kafka)
+      # Kafka's queryable state is the LOCAL materialized view, so readiness is
+      # "the driver is configured AND the local view file exists". The view is
+      # built by init-db.sh + the watcher's catch-up projection; until it
+      # exists, inbox/history correctly report "not initialized" rather than
+      # erroring on a missing table.
+      _agmsg_load_kafka
+      agmsg_kafka_configured && [ -f "$(agmsg_db_path)" ]
+      ;;
+    *)
+      [ -f "$(agmsg_db_path)" ]
+      ;;
+  esac
 }
 
 # Run sqlite3 against the message store with a busy_timeout, so a writer that

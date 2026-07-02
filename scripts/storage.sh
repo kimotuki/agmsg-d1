@@ -7,7 +7,7 @@ set -euo pipefail
 #   agmsg storage              show the active storage driver
 #   agmsg storage show         (alias for the above)
 #   agmsg storage list         list available drivers
-#   agmsg storage switch <d>   switch the active driver (sqlite | d1)
+#   agmsg storage switch <d>   switch the active driver (sqlite | d1 | kafka)
 #   agmsg storage check [<d>]  check the active (or named) driver's readiness
 #
 # Switching to d1 runs a readiness + connectivity check first and only updates
@@ -26,6 +26,7 @@ describe_driver() {
   case "$1" in
     sqlite) echo "sqlite — local SQLite file (default). Same-machine agents share one messages.db. No extra dependencies." ;;
     d1)     echo "d1 — Cloudflare D1 over HTTP (curl). Cross-machine messaging. Needs CLOUDFLARE_API_TOKEN + d1.account_id / d1.database_id." ;;
+    kafka)  echo "kafka — Apache Kafka event sourcing (kcat). Cross-machine, push delivery. Needs kcat + kafka.brokers. Local SQLite is a materialized view." ;;
     *)      echo "$1 — unknown driver" ;;
   esac
 }
@@ -62,8 +63,26 @@ storage_check() {
       fi
       echo ok; return 0
       ;;
+    kafka)
+      _agmsg_load_kafka
+      if ! agmsg_kafka_bin >/dev/null 2>&1; then
+        echo 'AGMSG-DIRECTIVE: {"type":"install_deps","driver":"kafka","commands":["brew install kcat"],"reason":"kcat (kafkacat) is required by the kafka driver but not found on PATH"}'
+        echo missing_deps; return 10
+      fi
+      if [ -z "$(agmsg_kafka_brokers)" ]; then
+        echo 'AGMSG-DIRECTIVE: {"type":"configure","driver":"kafka","reason":"run: agmsg config set kafka.brokers <host:9092,...>; optionally agmsg config set kafka.topic_prefix <prefix>; and agmsg config set kafka.extra_args <kcat -X options> for SASL/TLS"}'
+        echo "kafka is not configured (need kafka.brokers or AGMSG_KAFKA_BROKERS)." >&2
+        echo runtime_error; return 13
+      fi
+      # Connectivity probe — fetch cluster metadata.
+      if ! agmsg_kafka_probe; then
+        echo "kafka connectivity check failed (brokers unreachable, auth, or network). Run: agmsg storage check kafka" >&2
+        echo runtime_error; return 13
+      fi
+      echo ok; return 0
+      ;;
     *)
-      echo "Unknown driver: $driver (known: sqlite, d1)" >&2
+      echo "Unknown driver: $driver (known: sqlite, d1, kafka)" >&2
       echo runtime_error; return 13
       ;;
   esac
@@ -78,7 +97,7 @@ case "$ACTION" in
 
   list)
     active="$(agmsg_storage_driver)"
-    for d in sqlite d1; do
+    for d in sqlite d1 kafka; do
       marker="  "
       [ "$d" = "$active" ] && marker="* "
       printf '%s%s\n' "$marker" "$(describe_driver "$d")"
@@ -101,10 +120,10 @@ case "$ACTION" in
     ;;
 
   switch)
-    driver="${1:?usage: agmsg storage switch <sqlite|d1>}"
+    driver="${1:?usage: agmsg storage switch <sqlite|d1|kafka>}"
     case "$driver" in
-      sqlite|d1) ;;
-      *) echo "Unknown driver: $driver (known: sqlite, d1)" >&2; exit 2 ;;
+      sqlite|d1|kafka) ;;
+      *) echo "Unknown driver: $driver (known: sqlite, d1, kafka)" >&2; exit 2 ;;
     esac
     # Run the readiness check; only flip config on ok. Capture so directives are
     # surfaced to the user/host agent regardless of outcome.
@@ -122,6 +141,10 @@ case "$ACTION" in
     echo "Switched active storage driver to: $driver"
     if [ "$driver" = "d1" ]; then
       echo "Note: existing local sqlite messages are not migrated; d1 starts fresh."
+    elif [ "$driver" = "kafka" ]; then
+      echo "Note: the local SQLite store is now a materialized view of the Kafka log."
+      echo "      Existing local messages are not published; history is (re)built by the"
+      echo "      watcher's catch-up projection from the topics on next start."
     fi
     ;;
 

@@ -111,6 +111,11 @@ echo $$ > "$PIDFILE"
 # subscription is resolved; removed on exit so the file is present iff a live
 # watcher is currently receiving for that role.
 READY_FILES=""
+# Kafka driver: the live consumer (kcat) runs as a child feeding a FIFO. Track
+# it so cleanup tears it down — otherwise a TaskStop/restart would leave an
+# orphan kcat holding the consumer group.
+KCAT_PID=""
+KAFKA_FIFO=""
 cleanup() {
   # EXIT only removes the pidfile if it still records our pid. A successor
   # watcher (Monitor re-invoked for the same session_id) overwrites $PIDFILE
@@ -119,6 +124,8 @@ cleanup() {
   local pidfile_pid=""
   [ -f "$PIDFILE" ] && IFS= read -r pidfile_pid < "$PIDFILE" || true
   [ "$pidfile_pid" = "$$" ] && rm -f "$PIDFILE"
+  [ -n "$KCAT_PID" ] && kill "$KCAT_PID" 2>/dev/null || true
+  [ -n "$KAFKA_FIFO" ] && rm -f "$KAFKA_FIFO" 2>/dev/null || true
   if [ -n "$READY_FILES" ]; then
     while IFS= read -r _rf; do
       [ -z "$_rf" ] && continue
@@ -270,6 +277,105 @@ if [ -n "$ACTIVE_NAME" ]; then
     printf '%s\n' "$SESSION_ID" > "$_rp" 2>/dev/null || true
     READY_FILES="${READY_FILES:+$READY_FILES$'\n'}$_rp"
   done <<< "$PAIRS"
+fi
+
+# --- Kafka driver: push delivery via a kcat consumer (ADR 0003 decision 7) ----
+#
+# Instead of polling a table, we consume the event log:
+#   Phase 1 (catch-up): replay every topic from the beginning into the local
+#     materialized view, so inbox/history are complete — no streaming.
+#   Phase 2 (live): a consumer-group stream. Each event is projected into the
+#     view; message events addressed to a subscribed (team, to) pair are streamed
+#     as one line. The consumer group commits offsets broker-side, so a restart
+#     resumes gap-free — this is the kafka analogue of the sqlite watermark, and
+#     is why there is no watermark file here.
+if [ "$DRIVER" = "kafka" ]; then
+  _agmsg_load_kafka
+  # Ensure the local materialized view exists before projecting into it.
+  agmsg_storage_ready || bash "$SCRIPT_DIR/init-db.sh" >/dev/null 2>&1 || true
+
+  # True iff (team, to) is one of this watcher's subscribed pairs.
+  kafka_subscribed() {
+    local qt="$1" qa="$2" pt pa
+    while IFS=$'\t' read -r pt pa; do
+      [ -z "$pt" ] && continue
+      [ "$pt" = "$qt" ] && [ "$pa" = "$qa" ] && return 0
+    done <<< "$PAIRS"
+    return 1
+  }
+
+  # Phase 1 — catch-up projection (no streaming).
+  while IFS=$'\t' read -r _t _payload; do
+    [ -z "$_t" ] && continue
+    agmsg_kafka_project "$DB" "$_t" "$_payload" >/dev/null 2>&1 || true
+  done < <(agmsg_kafka_consume_catchup || true)
+
+  GROUP="$(agmsg_kafka_group "$SESSION_ID")"
+  KAFKA_FIFO="$RUN_DIR/watch.$SESSION_ID.kafka.fifo"
+  rm -f "$KAFKA_FIFO" 2>/dev/null || true
+
+  # Phase 2 — live consumer stream. Run kcat as a tracked child feeding a FIFO so
+  # cleanup can kill it on TaskStop/restart. An outer loop restarts the consumer
+  # if it dies (broker blip), matching the sqlite loop's resilience.
+  while true; do
+    if command -v mkfifo >/dev/null 2>&1; then
+      mkfifo "$KAFKA_FIFO" 2>/dev/null || true
+    fi
+    if [ -p "$KAFKA_FIFO" ]; then
+      agmsg_kafka_consume_stream "$GROUP" > "$KAFKA_FIFO" 2>/dev/null &
+      KCAT_PID=$!
+      _src="$KAFKA_FIFO"
+    else
+      # No mkfifo (e.g. some Windows shells): fall back to a direct pipe. kcat is
+      # then not separately killable, but the process group teardown still ends it.
+      _src=""
+    fi
+
+    consume_and_stream() {
+      while IFS=$'\t' read -r _t _payload; do
+        [ -z "$_t" ] && continue
+        agmsg_kafka_project "$DB" "$_t" "$_payload" >/dev/null 2>&1 || true
+        case "$_t" in *messages) ;; *) continue ;; esac
+        _fields="$(agmsg_kafka_message_fields "$_payload" 2>/dev/null || true)"
+        [ -n "$_fields" ] || continue
+        IFS=$'\x1f' read -r id ts team from to body <<< "$_fields"
+        [ -n "$id" ] || continue
+        kafka_subscribed "$team" "$to" || continue
+
+        # Control message: a leader's `despawn` sends `ctrl:despawn`. Only an
+        # exclusive (actas) watcher for exactly this role tears itself down —
+        # mirrors the sqlite path (#109).
+        if [ "$body" = "ctrl:despawn" ]; then
+          if [ -z "$ACTIVE_NAME" ] || [ "$to" != "$ACTIVE_NAME" ]; then
+            continue
+          fi
+          "$SCRIPT_DIR/reset.sh" "$PROJECT_PATH" "$AGENT_TYPE" "$to" "$SESSION_ID" >/dev/null 2>&1 || true
+          if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+            tmux kill-pane -t "$TMUX_PANE" 2>/dev/null || true
+          else
+            echo "agmsg watch: despawned '$to' (role dropped); close this window manually" >&2
+          fi
+          exit 0
+        fi
+
+        if ! printf '%s | %s | %s → %s | %s\n' "$ts" "$team" "$from" "$to" "$body"; then
+          exit 0
+        fi
+      done
+    }
+
+    if [ -n "$_src" ]; then
+      consume_and_stream < "$_src"
+    else
+      agmsg_kafka_consume_stream "$GROUP" 2>/dev/null | consume_and_stream
+    fi
+
+    # Consumer exited (broker blip, or kcat error). Reap the child and retry.
+    [ -n "$KCAT_PID" ] && { wait "$KCAT_PID" 2>/dev/null; KCAT_PID=""; }
+    rm -f "$KAFKA_FIFO" 2>/dev/null || true
+    sleep "$INTERVAL" &
+    wait $! 2>/dev/null
+  done
 fi
 
 while true; do

@@ -61,3 +61,11 @@ DB="$(agmsg_db_path)"
 TEAM_SQL=$(printf '%s' "$TEAM" | sed "s/'/''/g")
 AGENT_SQL=$(printf '%s' "$AGENT_ID" | sed "s/'/''/g")
 agmsg_sqlite "$DB" "DELETE FROM team_members WHERE team='$TEAM_SQL' AND agent='$AGENT_SQL';" 2>/dev/null || true
+
+# Kafka driver: publish the roster leave so other nodes' materialized views drop
+# this member too (ADR 0003 decision 6). The local DELETE above is the optimistic
+# apply to this node's view.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  _agmsg_load_kafka
+  agmsg_kafka_emit_roster_leave "$TEAM" "$AGENT_ID" 2>/dev/null || true
+fi

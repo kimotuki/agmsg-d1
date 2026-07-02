@@ -12,6 +12,29 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib/storage.sh"
 DB="$(agmsg_db_path)"
 
+# Kafka driver (event sourcing, ADR 0003): the send is a PRODUCE to the
+# <prefix>.messages topic — Kafka is the source of truth. The producer assigns
+# the message id (decision 4); we then optimistically apply the same row to the
+# local materialized view so the sender's own history/inbox reflects it without
+# waiting for the consume round-trip (read-your-writes). The later projection of
+# our own event is a no-op thanks to INSERT OR IGNORE by id.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  _agmsg_load_kafka
+  MSG_ID="$(agmsg_kafka_emit_message "$TEAM" "$FROM" "$TO" "$BODY")" || {
+    echo "agmsg send: kafka produce failed; message NOT sent" >&2
+    exit 13
+  }
+  # Optimistic local apply — best-effort; the watcher's projection will land
+  # the row anyway if this fails (e.g. local view not initialized yet).
+  [ -f "$DB" ] || bash "$SCRIPT_DIR/init-db.sh" >/dev/null 2>&1 || true
+  CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  agmsg_sqlite "$DB" "INSERT OR IGNORE INTO messages (id, team, from_agent, to_agent, body, created_at)
+    VALUES ('$MSG_ID', '$(echo "$TEAM" | sed "s/'/''/g")', '$(echo "$FROM" | sed "s/'/''/g")',
+            '$(echo "$TO" | sed "s/'/''/g")', '$(echo "$BODY" | sed "s/'/''/g")', '$CREATED');" 2>/dev/null || true
+  echo "Sent to $TO in team $TEAM"
+  exit 0
+fi
+
 agmsg_storage_ready || bash "$SCRIPT_DIR/init-db.sh" >/dev/null
 
 INSERT="INSERT INTO messages (team, from_agent, to_agent, body) VALUES ('$TEAM', '$FROM', '$TO', '$(echo "$BODY" | sed "s/'/''/g")');"

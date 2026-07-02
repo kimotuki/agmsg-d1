@@ -44,5 +44,20 @@ while IFS=$'\x1f' read -r from body ts; do
 done <<< "$UNREAD"
 echo ""
 
-# Mark as read (non-fatal — may fail in sandboxed environments)
+# Mark as read (non-fatal — may fail in sandboxed environments).
+#
+# Kafka driver (ADR 0003 decision 2): "read" is an appended fact, not a row
+# update, so publish a read event carrying the ids just displayed BEFORE the
+# local apply (once read_at is set they no longer match "read_at IS NULL"). The
+# local UPDATE below then optimistically reflects it in this node's view; the
+# event lets other nodes converge.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  _agmsg_load_kafka
+  _ids=()
+  while IFS= read -r _id; do [ -n "$_id" ] && _ids+=("$_id"); done < <(
+    agmsg_sqlite "$DB" "SELECT id FROM messages WHERE team='$TEAM' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true)
+  if [ ${#_ids[@]} -gt 0 ]; then
+    agmsg_kafka_emit_read "$TEAM" "$AGENT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_ids[@]}" 2>/dev/null || true
+  fi
+fi
 agmsg_sqlite "$DB" "UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE team='$TEAM' AND to_agent='$AGENT' AND read_at IS NULL;" 2>/dev/null || true

@@ -22,7 +22,28 @@ agmsg_sqlite "$DB" "PRAGMA journal_mode=WAL;" >/dev/null 2>&1 || true
 # Schema. IF NOT EXISTS + the busy_timeout from agmsg_sqlite make a concurrent
 # first-time creation a no-op for the losers rather than an "already exists"
 # abort.
-agmsg_sqlite "$DB" <<'SQL'
+#
+# The messages.id column differs by driver. sqlite/d1 use INTEGER AUTOINCREMENT:
+# a single shared database assigns monotonic ids (ADR 0002 decision 3). The
+# kafka driver's local store is a per-machine MATERIALIZED VIEW of the shared
+# event log — a local autoincrement would diverge across machines and reads
+# events could not be correlated by id — so ids are producer-assigned text
+# tokens carried in the event (ADR 0003 decision 4) and the id column is TEXT.
+# Projection relies on INSERT OR IGNORE by this primary key for idempotency.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  agmsg_sqlite "$DB" <<'SQL'
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  team TEXT NOT NULL,
+  from_agent TEXT NOT NULL,
+  to_agent TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  read_at TEXT
+);
+SQL
+else
+  agmsg_sqlite "$DB" <<'SQL'
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   team TEXT NOT NULL,
@@ -32,6 +53,10 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   read_at TEXT
 );
+SQL
+fi
+
+agmsg_sqlite "$DB" <<'SQL'
 
 CREATE INDEX IF NOT EXISTS idx_unread ON messages(team, to_agent, read_at) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_history ON messages(team, created_at DESC);

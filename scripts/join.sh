@@ -143,4 +143,13 @@ if ! roster_add 2>/dev/null; then
   roster_add 2>/dev/null || true
 fi
 
+# Kafka driver (ADR 0003 decision 6): the shared roster is a compacted topic.
+# The local INSERT above is the optimistic apply to this node's materialized
+# view; publish the join event so other nodes converge. team/agent travel in the
+# payload (see lib/kafka.sh) so projection needs no key parsing.
+if [ "$(agmsg_storage_driver)" = "kafka" ]; then
+  _agmsg_load_kafka
+  agmsg_kafka_emit_roster_join "$TEAM" "$AGENT_ID" 2>/dev/null || true
+fi
+
 echo "Joined team $TEAM as $AGENT_ID"
