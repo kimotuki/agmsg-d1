@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="960" viewBox="0 0 1700 960">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0d9488"/>
+    </marker>
+  </defs>
+
+  <style>
+    text { font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; fill: #0f172a; }
+    .title { font-size: 32px; font-weight: 700; }
+    .subtitle { font-size: 16px; fill: #475569; }
+    .colhead { font-size: 19px; font-weight: 700; }
+    .boxhead { font-size: 15px; font-weight: 700; }
+    .body { font-size: 13px; fill: #334155; }
+    .small { font-size: 11.5px; fill: #64748b; }
+    .cell { font-size: 11.5px; }
+    .arrowlabel { font-size: 13px; font-weight: 600; fill: #475569; }
+    .cardhead { font-size: 15px; font-weight: 700; }
+    .mono { font-family: "SF Mono", Menlo, monospace; }
+  </style>
+
+  <!-- background -->
+  <rect width="1700" height="960" fill="#f8fafc"/>
+
+  <!-- title -->
+  <text x="850" y="58" text-anchor="middle" class="title">agmsg × Apache Kafka — ストレージドライバの仕組み</text>
+  <text x="850" y="88" text-anchor="middle" class="subtitle">compacted トピックを Source of Truth に、各マシンのローカル SQLite を読み取り投影にする(ADR 0003)</text>
+
+  <!-- ===== Machine A (sender) ===== -->
+  <rect x="40" y="130" width="350" height="470" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="215" y="165" text-anchor="middle" class="colhead">マシン A</text>
+  <text x="215" y="186" text-anchor="middle" class="small">書き込みはすべて produce(ローカル DB に truth を持たない)</text>
+
+  <rect x="65" y="210" width="300" height="100" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="80" y="236" class="boxhead">agmsg send</text>
+  <text x="80" y="258" class="body">メッセージの<tspan font-weight="700">全状態</tspan>を produce</text>
+  <text x="80" y="278" class="body mono">key = UUIDv7</text>
+  <text x="80" y="296" class="body mono">{"body":…, "read_at":null}</text>
+
+  <rect x="65" y="330" width="300" height="90" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="80" y="356" class="boxhead">agmsg inbox(既読マーク)</text>
+  <text x="80" y="378" class="body">同じ key に read_at 付きで再 produce</text>
+  <text x="80" y="398" class="body mono">{"body":…, "read_at":"…"}</text>
+
+  <rect x="65" y="440" width="300" height="90" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="80" y="466" class="boxhead">agmsg join / leave</text>
+  <text x="80" y="488" class="body">roster レコードを produce</text>
+  <text x="80" y="508" class="body">脱退は tombstone(null 値)</text>
+
+  <text x="215" y="570" text-anchor="middle" class="small">依存は kcat のみ(JVM / Node 不要)</text>
+
+  <!-- produce arrow -->
+  <line x1="390" y1="330" x2="468" y2="330" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="429" y="315" text-anchor="middle" class="arrowlabel">produce</text>
+
+  <!-- ===== Kafka cluster ===== -->
+  <rect x="470" y="130" width="700" height="470" rx="14" fill="#ffffff" stroke="#334155" stroke-width="2"/>
+  <text x="820" y="165" text-anchor="middle" class="colhead">Apache Kafka クラスタ = Source of Truth</text>
+  <text x="820" y="186" text-anchor="middle" class="small">replication.factor ≥ 3 / min.insync.replicas = 2 / acks=all(マネージド Kafka なら標準)</text>
+
+  <!-- topic: messages -->
+  <rect x="495" y="205" width="650" height="215" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="510" y="231" class="boxhead mono">agmsg.messages</text>
+  <text x="640" y="231" class="small">cleanup.policy=compact / 1 partition / key = メッセージID</text>
+
+  <!-- log cells -->
+  <g>
+    <rect x="510" y="248" width="148" height="74" rx="6" fill="#e2e8f0" stroke="#94a3b8" stroke-dasharray="4 3"/>
+    <text x="522" y="268" class="cell mono">key: id-a</text>
+    <text x="522" y="285" class="cell">read_at: null</text>
+    <text x="522" y="303" class="cell small">← 古い状態(圧縮で消える)</text>
+
+    <rect x="668" y="248" width="148" height="74" rx="6" fill="#dbeafe" stroke="#60a5fa"/>
+    <text x="680" y="268" class="cell mono">key: id-b</text>
+    <text x="680" y="285" class="cell">read_at: null</text>
+    <text x="680" y="303" class="cell small">未読メッセージ</text>
+
+    <rect x="826" y="248" width="148" height="74" rx="6" fill="#dcfce7" stroke="#4ade80"/>
+    <text x="838" y="268" class="cell mono">key: id-a</text>
+    <text x="838" y="285" class="cell">read_at: "2026-…"</text>
+    <text x="838" y="303" class="cell small">既読(最新状態が勝つ)</text>
+
+    <rect x="984" y="248" width="148" height="74" rx="6" fill="#fee2e2" stroke="#f87171"/>
+    <text x="996" y="268" class="cell mono">key: id-old</text>
+    <text x="996" y="285" class="cell">value: null</text>
+    <text x="996" y="303" class="cell small">30日超 → tombstone</text>
+  </g>
+  <text x="510" y="350" class="body">コンパクションが同一 key の古いレコードを物理削除 → <tspan font-weight="700">1 メッセージ = 最終的に 1 レコード</tspan>に収束。</text>
+  <text x="510" y="372" class="body">保持ウィンドウ(kafka.retention_days、既定 30 日)を超えたメッセージは日次の storage_compact が</text>
+  <text x="510" y="392" class="body">tombstone を produce → ログサイズは常に有界。</text>
+
+  <!-- topic: roster -->
+  <rect x="495" y="440" width="650" height="130" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="510" y="466" class="boxhead mono">agmsg.roster</text>
+  <text x="645" y="466" class="small">cleanup.policy=compact / key = team/agent(チーム名簿・期限なし)</text>
+  <g>
+    <rect x="510" y="482" width="200" height="70" rx="6" fill="#dbeafe" stroke="#60a5fa"/>
+    <text x="522" y="504" class="cell mono">key: myteam/alice</text>
+    <text x="522" y="522" class="cell">{"agent":"alice",…}</text>
+    <text x="522" y="540" class="cell small">参加中メンバー</text>
+    <rect x="722" y="482" width="200" height="70" rx="6" fill="#fee2e2" stroke="#f87171"/>
+    <text x="734" y="504" class="cell mono">key: myteam/bob</text>
+    <text x="734" y="522" class="cell">value: null</text>
+    <text x="734" y="540" class="cell small">脱退 = tombstone</text>
+  </g>
+
+  <!-- consume arrow -->
+  <line x1="1170" y1="300" x2="1248" y2="300" stroke="#0d9488" stroke-width="2.5" marker-end="url(#arrowTeal)"/>
+  <text x="1209" y="285" text-anchor="middle" class="arrowlabel" fill="#0d9488">consume</text>
+  <!-- read-mark produce back (dashed) -->
+  <line x1="1248" y1="380" x2="1170" y2="380" stroke="#475569" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+  <text x="1209" y="402" text-anchor="middle" class="arrowlabel">既読を</text>
+  <text x="1209" y="419" text-anchor="middle" class="arrowlabel">再 produce</text>
+
+  <!-- ===== Machine B (reader) ===== -->
+  <rect x="1250" y="130" width="410" height="470" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="1455" y="165" text-anchor="middle" class="colhead">マシン B</text>
+  <text x="1455" y="186" text-anchor="middle" class="small">読み取り = 追いつき消費 + ローカル SQL(デーモン不要)</text>
+
+  <rect x="1275" y="210" width="360" height="86" rx="10" fill="#ccfbf1" stroke="#5eead4"/>
+  <text x="1290" y="236" class="boxhead">① 追いつき消費(読み取り時のみ)</text>
+  <text x="1290" y="258" class="body">保存済みオフセット → トピック末尾まで</text>
+  <text x="1290" y="278" class="body mono">kcat -C -o &lt;offset&gt; -e</text>
+
+  <!-- down arrow -->
+  <line x1="1455" y1="296" x2="1455" y2="318" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="1275" y="322" width="360" height="118" rx="10" fill="#fef9c3" stroke="#fde047"/>
+  <text x="1290" y="348" class="boxhead">② ローカル SQLite 投影</text>
+  <text x="1290" y="368" class="body mono">db/kafka-projection.db</text>
+  <text x="1290" y="388" class="body">状態レコードを UPSERT / tombstone は DELETE。</text>
+  <text x="1290" y="406" class="body">オフセット(kafka_offsets)も<tspan font-weight="700">同一トランザクション</tspan></text>
+  <text x="1290" y="424" class="body">でコミット → 取りこぼし・二重適用なし。</text>
+
+  <line x1="1455" y1="440" x2="1455" y2="462" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="1275" y="466" width="360" height="86" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="1290" y="492" class="boxhead">③ inbox / history / team / watch</text>
+  <text x="1290" y="514" class="body"><tspan font-weight="700">既存の SQL がそのまま動く</tspan>(投影は普通の</text>
+  <text x="1290" y="534" class="body">SQLite ファイル)。watch は 10 秒間隔でポーリング。</text>
+
+  <text x="1455" y="576" text-anchor="middle" class="small">投影は使い捨てキャッシュ — 消しても offset 0 から再構築できる</text>
+
+  <!-- ===== bottom cards ===== -->
+  <g>
+    <rect x="40" y="640" width="390" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="60" y="672" class="cardhead" fill="#0d9488">✓ Kafka が Source of Truth</text>
+    <text x="60" y="698" class="body">共有 DB は不要。ローカル投影はいつ消しても</text>
+    <text x="60" y="718" class="body">安全で、トピックから完全に再構築できる。</text>
+
+    <rect x="450" y="640" width="390" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="470" y="672" class="cardhead" fill="#0d9488">✓ ログは肥大化しない</text>
+    <text x="470" y="698" class="body">コンパクション(1件=1レコード)+ 30日超の</text>
+    <text x="470" y="718" class="body">tombstone で、ログサイズは常に有界。</text>
+
+    <rect x="860" y="640" width="390" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="880" y="672" class="cardhead" fill="#0d9488">✓ デーモン不要</text>
+    <text x="880" y="698" class="body">常駐 consumer なし。inbox / history の実行時に</text>
+    <text x="880" y="718" class="body">追いつく方式。オフラインでも投影で読める。</text>
+
+    <rect x="1270" y="640" width="390" height="120" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="1290" y="672" class="cardhead" fill="#0d9488">✓ 既読もマシン間で収束</text>
+    <text x="1290" y="698" class="body">既読 = 全状態レコードの同キー上書き。全マシン</text>
+    <text x="1290" y="718" class="body">の投影が同じレコードを適用して一致する。</text>
+  </g>
+
+  <!-- note strip -->
+  <rect x="40" y="784" width="1620" height="96" rx="12" fill="#f1f5f9" stroke="#e2e8f0"/>
+  <text x="60" y="814" class="boxhead">注意点(トレードオフ)</text>
+  <text x="60" y="838" class="body">・結果整合: 他マシンの送信が見えるのは次回同期後 ・30日より古い履歴は新規マシンからは見えない(履歴の地平線)</text>
+  <text x="60" y="858" class="body">・トピックは手動作成(compact / 1 partition 必須。auto-create は delete ポリシーになるため storage check が作成コマンドを案内) ・delete.retention.ms は最長オフライン期間より長く</text>
+
+  <!-- footer -->
+  <text x="850" y="925" text-anchor="middle" class="small">詳細: docs/kafka.md ・ docs/adr/0003-kafka-storage-driver.md ・ セットアップ: agmsg config set kafka.brokers &lt;host:port&gt; → agmsg storage switch kafka</text>
+</svg>

@@ -380,7 +380,7 @@ Auto-detects installed skill directories and cleans up: skill files, slash comma
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGMSG_STORAGE_PATH` | `<skill>/db` | Directory holding the SQLite message store (`messages.db`). Override to relocate the store — handy for tests, sandboxes, or running isolated instances. |
-| `AGMSG_STORAGE_DRIVER` | `sqlite` | Storage driver override (`sqlite` \| `d1`). Wins over the `storage.driver` config key. Mainly for tests/one-off runs; persist your choice with `agmsg storage switch`. |
+| `AGMSG_STORAGE_DRIVER` | `sqlite` | Storage driver override (`sqlite` \| `d1` \| `kafka`). Wins over the `storage.driver` config key. Mainly for tests/one-off runs; persist your choice with `agmsg storage switch`. |
 | `CLOUDFLARE_API_TOKEN` | — | D1 driver only: API token with D1 edit permission. Read from the env (never stored in config). |
 | `AGMSG_D1_WATCH_INTERVAL` | `15` | D1 driver only: `watch` poll interval in seconds. Each tick is a Cloudflare API request. |
 
@@ -438,6 +438,27 @@ agmsg storage switch sqlite
 - The token is read from `CLOUDFLARE_API_TOKEN` only and is never written to
   config. See [ADR 0002](docs/adr/0002-d1-cross-machine-storage-driver.md) for the
   design rationale.
+
+### Cross-machine messaging with Apache Kafka (opt-in)
+
+If you already run a Kafka cluster, the `kafka` storage driver uses **two
+compacted topics as the source of truth** and a local SQLite projection for
+reads — sends produce records, reads catch up from the topics then query
+locally. Messages older than `kafka.retention_days` (default 30) are tombstoned
+away, so the shared log stays bounded. Client dependency is
+[`kcat`](https://github.com/edenhill/kcat) only (no JVM).
+
+> 📖 **Full guide:** [`docs/kafka.md`](docs/kafka.md) — topic creation,
+> SASL/TLS, trade-offs, troubleshooting. Design record:
+> [ADR 0003](docs/adr/0003-kafka-storage-driver.md).
+
+```bash
+# 1. create agmsg.messages / agmsg.roster as compacted, single-partition topics (see guide)
+# 2. then:
+brew install kcat
+agmsg config set kafka.brokers broker1:9092
+agmsg storage switch kafka        # checks kcat, brokers, and topics, then flips
+```
 
 ### Sandbox compatibility (Claude Code)
 
